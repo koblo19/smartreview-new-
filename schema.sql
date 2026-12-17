@@ -1,72 +1,80 @@
--- SmartReview schema for Supabase (PostgreSQL)
--- Run this in Supabase: SQL Editor -> New query -> paste -> Run
 
-create table if not exists users (
-  id serial primary key,
-  name varchar(100) not null,
-  email varchar(150) not null unique,
-  password_hash varchar(255) not null,
-  created_at timestamptz default now()
+-- SmartReview database schema for Supabase
+
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(100) NOT NULL,
+  email VARCHAR(150) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-create table if not exists reviewers (
-  id serial primary key,
-  user_id int not null references users(id) on delete cascade,
-  title varchar(200) not null,
-  content text not null,
-  is_public smallint default 0,
-  created_at timestamptz default now()
+CREATE TABLE IF NOT EXISTS reviewers (
+  id SERIAL PRIMARY KEY,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title VARCHAR(200) NOT NULL,
+  content TEXT NOT NULL,
+  is_public SMALLINT DEFAULT 0,
+  created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-create table if not exists quizzes (
-  id serial primary key,
-  user_id int not null references users(id) on delete cascade,
-  reviewer_id int not null references reviewers(id) on delete cascade,
-  title varchar(200) not null,
-  type text default 'baseline' check (type in ('baseline','remedial')),
-  summary text,
-  created_at timestamptz default now()
+CREATE TABLE IF NOT EXISTS quizzes (
+  id SERIAL PRIMARY KEY,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  reviewer_id INT NOT NULL REFERENCES reviewers(id) ON DELETE CASCADE,
+  title VARCHAR(200) NOT NULL,
+  type TEXT DEFAULT 'baseline'
+    CHECK (type IN ('baseline', 'remedial')),
+  summary TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-create table if not exists questions (
-  id serial primary key,
-  quiz_id int not null references quizzes(id) on delete cascade,
-  topic varchar(100) not null,
-  question text not null,
-  choices jsonb not null,
-  answer_idx smallint not null,
-  explanation text
+CREATE TABLE IF NOT EXISTS questions (
+  id SERIAL PRIMARY KEY,
+  quiz_id INT NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE,
+  topic VARCHAR(100) NOT NULL,
+  question TEXT NOT NULL,
+  choices JSONB NOT NULL,
+  answer_idx SMALLINT NOT NULL,
+  explanation TEXT
 );
 
-create table if not exists attempts (
-  id serial primary key,
-  user_id int not null references users(id) on delete cascade,
-  quiz_id int not null references quizzes(id) on delete cascade,
-  score int not null,
-  total int not null,
-  created_at timestamptz default now()
+CREATE TABLE IF NOT EXISTS attempts (
+  id SERIAL PRIMARY KEY,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  quiz_id INT NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE,
+  score INT NOT NULL,
+  total INT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-create table if not exists answers (
-  id serial primary key,
-  attempt_id int not null references attempts(id) on delete cascade,
-  question_id int not null references questions(id) on delete cascade,
-  topic varchar(100) not null,
-  chosen_idx smallint,
-  is_correct smallint not null
+CREATE TABLE IF NOT EXISTS answers (
+  id SERIAL PRIMARY KEY,
+  attempt_id INT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+  question_id INT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  topic VARCHAR(100) NOT NULL,
+  chosen_idx SMALLINT,
+  is_correct SMALLINT NOT NULL
 );
 
-create index if not exists idx_reviewers_user on reviewers(user_id);
-create index if not exists idx_quizzes_reviewer on quizzes(reviewer_id);
-create index if not exists idx_questions_quiz on questions(quiz_id);
-create index if not exists idx_attempts_user on attempts(user_id);
-create index if not exists idx_answers_attempt on answers(attempt_id);
+CREATE INDEX IF NOT EXISTS idx_reviewers_user
+  ON reviewers(user_id);
 
--- Security: block Supabase's public Data API from reading these tables.
--- Your Node server connects directly as the database owner, so it is not affected.
-alter table users enable row level security;
-alter table reviewers enable row level security;
-alter table quizzes enable row level security;
-alter table questions enable row level security;
-alter table attempts enable row level security;
-alter table answers enable row level security;
+CREATE INDEX IF NOT EXISTS idx_quizzes_reviewer
+  ON quizzes(reviewer_id);
+
+CREATE INDEX IF NOT EXISTS idx_questions_quiz
+  ON questions(quiz_id);
+
+CREATE INDEX IF NOT EXISTS idx_attempts_user
+  ON attempts(user_id);
+
+CREATE INDEX IF NOT EXISTS idx_answers_attempt
+  ON answers(attempt_id);
+
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reviewers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE quizzes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE questions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE attempts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE answers ENABLE ROW LEVEL SECURITY;
