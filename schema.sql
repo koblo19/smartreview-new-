@@ -1,60 +1,72 @@
-CREATE DATABASE IF NOT EXISTS smartreview CHARACTER SET utf8mb4;
-USE smartreview_db;
+-- SmartReview schema for Supabase (PostgreSQL)
+-- Run this in Supabase: SQL Editor -> New query -> paste -> Run
 
-CREATE TABLE IF NOT EXISTS users (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  name VARCHAR(100) NOT NULL,
-  email VARCHAR(150) NOT NULL UNIQUE,
-  password_hash VARCHAR(255) NOT NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+create table if not exists users (
+  id serial primary key,
+  name varchar(100) not null,
+  email varchar(150) not null unique,
+  password_hash varchar(255) not null,
+  created_at timestamptz default now()
 );
-CREATE TABLE IF NOT EXISTS reviewers (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  user_id INT NOT NULL,
-  title VARCHAR(200) NOT NULL,
-  content LONGTEXT NOT NULL,
-  is_public TINYINT(1) DEFAULT 0,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+
+create table if not exists reviewers (
+  id serial primary key,
+  user_id int not null references users(id) on delete cascade,
+  title varchar(200) not null,
+  content text not null,
+  is_public smallint default 0,
+  created_at timestamptz default now()
 );
-CREATE TABLE IF NOT EXISTS quizzes (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  user_id INT NOT NULL,
-  reviewer_id INT NOT NULL,
-  title VARCHAR(200) NOT NULL,
-  type ENUM('baseline','remedial') DEFAULT 'baseline',
-  summary TEXT,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-  FOREIGN KEY (reviewer_id) REFERENCES reviewers(id) ON DELETE CASCADE
+
+create table if not exists quizzes (
+  id serial primary key,
+  user_id int not null references users(id) on delete cascade,
+  reviewer_id int not null references reviewers(id) on delete cascade,
+  title varchar(200) not null,
+  type text default 'baseline' check (type in ('baseline','remedial')),
+  summary text,
+  created_at timestamptz default now()
 );
-CREATE TABLE IF NOT EXISTS questions (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  quiz_id INT NOT NULL,
-  topic VARCHAR(100) NOT NULL,
-  question TEXT NOT NULL,
-  choices JSON NOT NULL,
-  answer_idx TINYINT NOT NULL,
-  explanation TEXT,
-  FOREIGN KEY (quiz_id) REFERENCES quizzes(id) ON DELETE CASCADE
+
+create table if not exists questions (
+  id serial primary key,
+  quiz_id int not null references quizzes(id) on delete cascade,
+  topic varchar(100) not null,
+  question text not null,
+  choices jsonb not null,
+  answer_idx smallint not null,
+  explanation text
 );
-CREATE TABLE IF NOT EXISTS attempts (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  user_id INT NOT NULL,
-  quiz_id INT NOT NULL,
-  score INT NOT NULL,
-  total INT NOT NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-  FOREIGN KEY (quiz_id) REFERENCES quizzes(id) ON DELETE CASCADE
+
+create table if not exists attempts (
+  id serial primary key,
+  user_id int not null references users(id) on delete cascade,
+  quiz_id int not null references quizzes(id) on delete cascade,
+  score int not null,
+  total int not null,
+  created_at timestamptz default now()
 );
-CREATE TABLE IF NOT EXISTS answers (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  attempt_id INT NOT NULL,
-  question_id INT NOT NULL,
-  topic VARCHAR(100) NOT NULL,
-  chosen_idx TINYINT,
-  is_correct TINYINT(1) NOT NULL,
-  FOREIGN KEY (attempt_id) REFERENCES attempts(id) ON DELETE CASCADE,
-  FOREIGN KEY (question_id) REFERENCES questions(id) ON DELETE CASCADE
+
+create table if not exists answers (
+  id serial primary key,
+  attempt_id int not null references attempts(id) on delete cascade,
+  question_id int not null references questions(id) on delete cascade,
+  topic varchar(100) not null,
+  chosen_idx smallint,
+  is_correct smallint not null
 );
+
+create index if not exists idx_reviewers_user on reviewers(user_id);
+create index if not exists idx_quizzes_reviewer on quizzes(reviewer_id);
+create index if not exists idx_questions_quiz on questions(quiz_id);
+create index if not exists idx_attempts_user on attempts(user_id);
+create index if not exists idx_answers_attempt on answers(attempt_id);
+
+-- Security: block Supabase's public Data API from reading these tables.
+-- Your Node server connects directly as the database owner, so it is not affected.
+alter table users enable row level security;
+alter table reviewers enable row level security;
+alter table quizzes enable row level security;
+alter table questions enable row level security;
+alter table attempts enable row level security;
+alter table answers enable row level security;
