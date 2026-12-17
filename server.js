@@ -1,6 +1,6 @@
 require('dotenv').config();
 const express = require('express');
-const session = require('express-session');
+const cookieSession = require('cookie-session');
 const mysql = require('mysql2/promise');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
@@ -19,9 +19,14 @@ const db = mysql.createPool({
 const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
 
 app.use(express.json());
-app.use(session({
-  secret: process.env.SESSION_SECRET || 'dev-secret', resave: false,
-  saveUninitialized: false, cookie: { maxAge: 7 * 864e5 }
+app.set('trust proxy', 1);
+app.use(cookieSession({
+  name: 'session',
+  keys: [process.env.SESSION_SECRET || (process.env.NODE_ENV === 'production' ? undefined : 'dev-secret')].filter(Boolean),
+  maxAge: 7 * 864e5,
+  httpOnly: true,
+  sameSite: 'lax',
+  secure: process.env.NODE_ENV === 'production'
 }));
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -48,7 +53,7 @@ app.post('/api/login', wrap(async (req, res) => {
   req.session.uid = rows[0].id;
   res.json({ id: rows[0].id, name: rows[0].name });
 }));
-app.post('/api/logout', (req, res) => req.session.destroy(() => res.json({ ok: true })));
+app.post('/api/logout', (req, res) => { req.session = null; res.json({ ok: true }); });
 app.get('/api/me', wrap(async (req, res) => {
   if (!req.session.uid) return res.json(null);
   const [r] = await db.query('SELECT id,name,email FROM users WHERE id=?', [req.session.uid]);
