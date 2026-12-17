@@ -1,5 +1,5 @@
 CREATE DATABASE IF NOT EXISTS smartreview CHARACTER SET utf8mb4;
-USE smartreview;
+USE smartreview_db;
 
 CREATE TABLE IF NOT EXISTS users (
   id INT AUTO_INCREMENT PRIMARY KEY,
