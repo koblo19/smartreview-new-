@@ -1,7 +1,7 @@
 require('dotenv').config();
 const express = require('express');
-const cookieSession = require('cookie-session');
-const mysql = require('mysql2/promise');
+const session = require('express-session');
+const { Pool, types } = require('pg');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const pdf = require('pdf-parse');
@@ -10,23 +10,34 @@ const path = require('path');
 
 const app = express();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
-const db = mysql.createPool({
-  host: process.env.DB_HOST, port: process.env.DB_PORT || 3306, user: process.env.DB_USER,
-  ssl: process.env.DB_SSL === 'true' ? { minVersion: 'TLSv1.2', rejectUnauthorized: true } : undefined,
-  password: process.env.DB_PASSWORD, database: process.env.DB_NAME,
-  waitForConnections: true
+
+// ---------- Database (Supabase / PostgreSQL) ----------
+types.setTypeParser(20, v => parseInt(v, 10)); // COUNT/SUM come back as numbers, not strings
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false },
+  max: 5
 });
+// Small wrapper so the rest of the code can keep using "?" placeholders and [rows] results.
+const db = {
+  async query(sql, params = []) {
+    let i = 0;
+    let text = sql.replace(/\?/g, () => `$${++i}`);
+    const isInsert = /^\s*insert/i.test(text);
+    if (isInsert && !/returning/i.test(text)) text += ' RETURNING id';
+    const r = await pool.query(text, params);
+    if (isInsert) return [{ insertId: r.rows[0] && r.rows[0].id }];
+    if (r.command === 'SELECT') return [r.rows];
+    return [{ affectedRows: r.rowCount }];
+  }
+};
+
 const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
 
 app.use(express.json());
-app.set('trust proxy', 1);
-app.use(cookieSession({
-  name: 'session',
-  keys: [process.env.SESSION_SECRET || (process.env.NODE_ENV === 'production' ? undefined : 'dev-secret')].filter(Boolean),
-  maxAge: 7 * 864e5,
-  httpOnly: true,
-  sameSite: 'lax',
-  secure: process.env.NODE_ENV === 'production'
+app.use(session({
+  secret: process.env.SESSION_SECRET || 'dev-secret', resave: false,
+  saveUninitialized: false, cookie: { maxAge: 7 * 864e5 }
 }));
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -53,7 +64,7 @@ app.post('/api/login', wrap(async (req, res) => {
   req.session.uid = rows[0].id;
   res.json({ id: rows[0].id, name: rows[0].name });
 }));
-app.post('/api/logout', (req, res) => { req.session = null; res.json({ ok: true }); });
+app.post('/api/logout', (req, res) => req.session.destroy(() => res.json({ ok: true })));
 app.get('/api/me', wrap(async (req, res) => {
   if (!req.session.uid) return res.json(null);
   const [r] = await db.query('SELECT id,name,email FROM users WHERE id=?', [req.session.uid]);
@@ -70,7 +81,8 @@ async function extractText(file) {
 }
 app.post('/api/reviewers', needLogin, upload.single('file'), wrap(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Choose a file.' });
-  const text = (await extractText(req.file)).replace(/\s+\n/g, '\n').trim();
+  // Postgres text cannot store NUL bytes, so strip them
+  const text = (await extractText(req.file)).replace(/\u0000/g, '').replace(/\s+\n/g, '\n').trim();
   if (text.length < 200)
     return res.status(400).json({ error: 'Not enough readable text. Scanned images and handwritten notes are not supported.' });
   const title = (req.body.title || req.file.originalname).slice(0, 200);
@@ -81,7 +93,7 @@ app.post('/api/reviewers', needLogin, upload.single('file'), wrap(async (req, re
 app.get('/api/reviewers', needLogin, wrap(async (req, res) => {
   const mine = req.query.scope !== 'public';
   const [rows] = await db.query(
-    `SELECT r.id,r.title,r.is_public,r.created_at,u.name AS owner,r.user_id=? AS is_mine,CHAR_LENGTH(r.content) AS chars
+    `SELECT r.id,r.title,r.is_public,r.created_at,u.name AS owner,(r.user_id=?) AS is_mine,CHAR_LENGTH(r.content) AS chars
      FROM reviewers r JOIN users u ON u.id=r.user_id
      WHERE ${mine ? 'r.user_id=?' : 'r.is_public=1'} ORDER BY r.id DESC`, [req.session.uid, ...(mine ? [req.session.uid] : [])]);
   res.json(rows);
@@ -175,10 +187,12 @@ app.post('/api/reviewers/:id/remedial', needLogin, wrap(async (req, res) => {
   const rv = await getReadable(req.params.id, req.session.uid);
   if (!rv) return res.status(404).json({ error: 'Reviewer not found.' });
   const [weak] = await db.query(
-    `SELECT an.topic, SUM(an.is_correct=0) AS wrong, COUNT(*) AS total
+    `SELECT an.topic, SUM(CASE WHEN an.is_correct=0 THEN 1 ELSE 0 END) AS wrong, COUNT(*) AS total
      FROM answers an JOIN attempts att ON att.id=an.attempt_id JOIN quizzes q ON q.id=att.quiz_id
-     WHERE att.user_id=? AND q.reviewer_id=? GROUP BY an.topic HAVING SUM(an.is_correct=0)>0
-     ORDER BY SUM(an.is_correct=0)/COUNT(*) DESC, SUM(an.is_correct=0) DESC LIMIT 4`, [req.session.uid, rv.id]);
+     WHERE att.user_id=? AND q.reviewer_id=? GROUP BY an.topic
+     HAVING SUM(CASE WHEN an.is_correct=0 THEN 1 ELSE 0 END)>0
+     ORDER BY SUM(CASE WHEN an.is_correct=0 THEN 1 ELSE 0 END)::float/COUNT(*) DESC,
+              SUM(CASE WHEN an.is_correct=0 THEN 1 ELSE 0 END) DESC LIMIT 4`, [req.session.uid, rv.id]);
   if (!weak.length) return res.status(400).json({ error: 'No weak areas yet. Take a quiz on this reviewer and miss a few first.' });
   const list = weak.map(w => `${w.topic} (${w.wrong}/${w.total} wrong)`).join('; ');
   const data = await askAI(`The student is weak in these topics: ${list}.
@@ -216,7 +230,7 @@ app.get('/api/stats', needLogin, wrap(async (req, res) => {
   const [topics] = await db.query(
     `SELECT an.topic, SUM(an.is_correct) AS correct, COUNT(*) AS total
      FROM answers an JOIN attempts att ON att.id=an.attempt_id WHERE att.user_id=?
-     GROUP BY an.topic ORDER BY SUM(an.is_correct)/COUNT(*) ASC`, [req.session.uid]);
+     GROUP BY an.topic ORDER BY SUM(an.is_correct)::float/COUNT(*) ASC`, [req.session.uid]);
   const [history] = await db.query(
     `SELECT att.id,att.score,att.total,att.created_at,q.title,q.type,q.reviewer_id
      FROM attempts att JOIN quizzes q ON q.id=att.quiz_id WHERE att.user_id=? ORDER BY att.id DESC LIMIT 15`, [req.session.uid]);
