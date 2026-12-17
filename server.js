@@ -8,7 +8,13 @@ const pdf = require('pdf-parse');
 const mammoth = require('mammoth');
 const path = require('path');
 
+if (!process.env.DATABASE_URL) {
+  console.error('Missing DATABASE_URL environment variable.');
+}
+
 const app = express();
+app.set('trust proxy', 1);
+
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
 // ---------- Database (Supabase / PostgreSQL) ----------
@@ -18,7 +24,7 @@ const pool = new Pool({
   ssl: { rejectUnauthorized: false },
   max: 5
 });
-// Small wrapper so the rest of the code can keep using "?" placeholders and [rows] results.
+
 const db = {
   async query(sql, params = []) {
     let i = 0;
@@ -36,8 +42,10 @@ const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
 
 app.use(express.json());
 app.use(session({
-  secret: process.env.SESSION_SECRET || 'dev-secret', resave: false,
-  saveUninitialized: false, cookie: { maxAge: 7 * 864e5 }
+  secret: process.env.SESSION_SECRET || 'dev-secret',
+  resave: false,
+  saveUninitialized: false,
+  cookie: { maxAge: 7 * 864e5 }
 }));
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -56,6 +64,7 @@ app.post('/api/register', wrap(async (req, res) => {
   req.session.uid = r.insertId;
   res.json({ id: r.insertId, name });
 }));
+
 app.post('/api/login', wrap(async (req, res) => {
   const { email, password } = req.body;
   const [rows] = await db.query('SELECT * FROM users WHERE email=?', [(email || '').toLowerCase()]);
@@ -64,7 +73,9 @@ app.post('/api/login', wrap(async (req, res) => {
   req.session.uid = rows[0].id;
   res.json({ id: rows[0].id, name: rows[0].name });
 }));
+
 app.post('/api/logout', (req, res) => req.session.destroy(() => res.json({ ok: true })));
+
 app.get('/api/me', wrap(async (req, res) => {
   if (!req.session.uid) return res.json(null);
   const [r] = await db.query('SELECT id,name,email FROM users WHERE id=?', [req.session.uid]);
@@ -79,9 +90,9 @@ async function extractText(file) {
   if (ext === '.txt') return file.buffer.toString('utf8');
   throw new Error('Only PDF, DOCX, and TXT files are supported.');
 }
+
 app.post('/api/reviewers', needLogin, upload.single('file'), wrap(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Choose a file.' });
-  // Postgres text cannot store NUL bytes, so strip them
   const text = (await extractText(req.file)).replace(/\u0000/g, '').replace(/\s+\n/g, '\n').trim();
   if (text.length < 200)
     return res.status(400).json({ error: 'Not enough readable text. Scanned images and handwritten notes are not supported.' });
@@ -90,6 +101,7 @@ app.post('/api/reviewers', needLogin, upload.single('file'), wrap(async (req, re
     [req.session.uid, title, text, req.body.is_public === 'true' ? 1 : 0]);
   res.json({ id: r.insertId });
 }));
+
 app.get('/api/reviewers', needLogin, wrap(async (req, res) => {
   const mine = req.query.scope !== 'public';
   const [rows] = await db.query(
@@ -98,14 +110,17 @@ app.get('/api/reviewers', needLogin, wrap(async (req, res) => {
      WHERE ${mine ? 'r.user_id=?' : 'r.is_public=1'} ORDER BY r.id DESC`, [req.session.uid, ...(mine ? [req.session.uid] : [])]);
   res.json(rows);
 }));
+
 app.patch('/api/reviewers/:id/share', needLogin, wrap(async (req, res) => {
   await db.query('UPDATE reviewers SET is_public=? WHERE id=? AND user_id=?', [req.body.is_public ? 1 : 0, req.params.id, req.session.uid]);
   res.json({ ok: true });
 }));
+
 app.delete('/api/reviewers/:id', needLogin, wrap(async (req, res) => {
   await db.query('DELETE FROM reviewers WHERE id=? AND user_id=?', [req.params.id, req.session.uid]);
   res.json({ ok: true });
 }));
+
 async function getReadable(id, uid) {
   const [r] = await db.query('SELECT * FROM reviewers WHERE id=? AND (user_id=? OR is_public=1)', [id, uid]);
   return r[0];
@@ -122,16 +137,22 @@ Rules:
 - "explanation" is one short sentence based on the text.`;
 
 let useEffort = (process.env.GROQ_MODEL || '').startsWith('openai/gpt-oss');
+
 async function askAI(userPrompt, nQuestions = 5) {
   let lastErr;
   for (let i = 1; i <= 2; i++) {
     try {
       console.log(`Asking Groq ${GROQ_MODEL} (try ${i}/2)...`);
       const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST', signal: AbortSignal.timeout(90000),
+        method: 'POST',
+        signal: AbortSignal.timeout(90000),
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
         body: JSON.stringify({
-          model: GROQ_MODEL, temperature: 0.3, ...(useEffort ? { reasoning_effort: 'low' } : {}), max_tokens: parseInt(process.env.GROQ_MAX_TOKENS) || Math.min(8000, 600 + nQuestions * 220), response_format: { type: 'json_object' },
+          model: GROQ_MODEL,
+          temperature: 0.3,
+          ...(useEffort ? { reasoning_effort: 'low' } : {}),
+          max_tokens: parseInt(process.env.GROQ_MAX_TOKENS) || Math.min(8000, 600 + nQuestions * 220),
+          response_format: { type: 'json_object' },
           messages: [{ role: 'system', content: RULES }, { role: 'user', content: userPrompt }]
         })
       });
@@ -156,7 +177,9 @@ async function askAI(userPrompt, nQuestions = 5) {
   }
   throw new Error('Groq is busy right now. Wait a minute and try again. (' + (lastErr?.message || '').slice(0, 120) + ')');
 }
+
 const jc = v => typeof v === 'string' ? JSON.parse(v) : v;
+
 async function saveQuiz(uid, rid, type, data, fallbackTitle) {
   const qs = (data.questions || []).map(q => ({ ...q, answer: Number(q.answer) })).filter(q => q.question && Array.isArray(q.choices) && q.choices.length === 4 && q.answer >= 0 && q.answer <= 3);
   if (!qs.length) throw new Error('AI returned no valid questions. Try again.');
@@ -167,8 +190,9 @@ async function saveQuiz(uid, rid, type, data, fallbackTitle) {
       [r.insertId, String(q.topic || 'General').slice(0, 100), q.question, JSON.stringify(q.choices), q.answer, q.explanation || '']);
   return r.insertId;
 }
+
 const MAX_CHARS = parseInt(process.env.REVIEWER_CHARS) || 4000;
-const clip = t => {            // take start, middle and end so the whole reviewer is covered
+const clip = t => {
   if (t.length <= MAX_CHARS) return t;
   const n = Math.floor(MAX_CHARS / 3), m = Math.floor(t.length / 2 - n / 2);
   return t.slice(0, n) + '\n...\n' + t.slice(m, m + n) + '\n...\n' + t.slice(-n);
@@ -208,6 +232,7 @@ app.get('/api/quizzes/:id', needLogin, wrap(async (req, res) => {
   const [qs] = await db.query('SELECT id,topic,question,choices FROM questions WHERE quiz_id=? ORDER BY id', [req.params.id]);
   res.json({ ...q[0], questions: qs.map(x => ({ ...x, choices: jc(x.choices) })) });
 }));
+
 app.post('/api/quizzes/:id/submit', needLogin, wrap(async (req, res) => {
   const [q] = await db.query('SELECT id FROM quizzes WHERE id=? AND user_id=?', [req.params.id, req.session.uid]);
   if (!q.length) return res.status(404).json({ error: 'Quiz not found.' });
